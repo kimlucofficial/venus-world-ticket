@@ -17,9 +17,12 @@ TOKEN = os.getenv('DISCORD_TOKEN', '').strip()
 PANEL_ID = int(os.getenv('TICKET_CHANNEL_ID', '1531744343608787105'))
 CATEGORY_ID = int(os.getenv('TICKET_CATEGORY_ID', '1531744347437924473'))
 STAFF_IDS = {int(x.strip()) for x in os.getenv('SUPPORT_ROLE_IDS', '1535493904000876614,1531744066218229830').split(',') if x.strip()}
+PVP_CATEGORY_ID = int(os.getenv('PVP_CATEGORY_ID', '1571186443135619202'))
+PVP_STAFF_IDS = {int(x.strip()) for x in os.getenv('PVP_ROLE_IDS', '1568862290319777802').split(',') if x.strip()}
 BACKUP_ID = int(os.getenv('BACKUP_CHANNEL_ID', '1553619054147797062'))
 COLOR = discord.Colour.from_rgb(225, 126, 214)
-KINDS = {'ht': ('Hỗ trợ', '<a:Manao18:1553623507810918410>'), 'fix': ('Báo lỗi', '<a:18212kittypaw22:1553624799266472006>'), 'dn': ('Donate', '<a:625725purplepresent:1553623981909614723>')}
+KINDS = {'ht': ('Hỗ trợ', '<a:Manao18:1553623507810918410>'), 'fix': ('Báo lỗi', '<a:18212kittypaw22:1553624799266472006>'), 'dn': ('Donate', '<a:625725purplepresent:1553623981909614723>'),
+         'pvp': ('Tố cáo PVP', '<a:Manao23:1553624445418213447>')}
 log = logging.getLogger('venus-ticket')
 locks: dict[int, asyncio.Lock] = {}
 
@@ -35,13 +38,34 @@ def metadata(channel):
     return None
 
 
-def is_staff(member):
-    return isinstance(member, discord.Member) and (member.guild_permissions.administrator or any(r.id in STAFF_IDS for r in member.roles))
+def category_for(kind):
+    return PVP_CATEGORY_ID if kind == 'pvp' else CATEGORY_ID
 
 
-def can_close(member, owner_id):
+def staff_for(kind):
+    # Tố cáo PVP chỉ do role PVP xử lý; các mục khác giữ HELPER / VTEAM.
+    return PVP_STAFF_IDS if kind == 'pvp' else STAFF_IDS
+
+
+def staff_name(kind):
+    return 'đội xử lý PVP' if kind == 'pvp' else 'HELPER / VTEAM'
+
+
+def is_ticket(channel, data, client):
+    return bool(data) and data[3] == client.user.id and channel.category_id == category_for(data[1])
+
+
+def is_staff(member, kind='ht'):
+    return isinstance(member, discord.Member) and (member.guild_permissions.administrator or any(r.id in staff_for(kind) for r in member.roles))
+
+
+def is_any_staff(member):
+    return any(is_staff(member, kind) for kind in ('ht', 'pvp'))
+
+
+def can_close(member, owner_id, kind='ht'):
     # Authorization depends on staff permissions, not ticket ownership.
-    return is_staff(member)
+    return is_staff(member, kind)
 
 
 async def export_backup(client, channel, data, closer):
@@ -135,7 +159,8 @@ class Panel(SafeView):
             '<a:SaF_Bluerollingstar:1532586674952081519> **Venus World luôn sẵn sàng hỗ trợ bạn!**\n\n'
             '<a:Manao18:1553623507810918410> **Hỗ trợ** — Giải đáp thắc mắc, hỗ trợ trong thành phố.\n'
             '<a:18212kittypaw22:1553624799266472006> **Báo lỗi** — Gửi lỗi gặp phải kèm hình ảnh hoặc video.\n'
-            '<a:625725purplepresent:1553623981909614723> **Donate** — Tư vấn và hỗ trợ đóng góp cho Venus World.\n\n'
+            '<a:625725purplepresent:1553623981909614723> **Donate** — Tư vấn và hỗ trợ đóng góp cho Venus World.\n'
+            '<a:Manao23:1553624445418213447> **Tố cáo PVP** — Tố cáo vi phạm luật PVP kèm video bằng chứng.\n\n'
             '<a:1357882491800911983:1553623193082794058> **Chọn mục bên dưới để mở phòng trao đổi riêng.**\n'
             '-# Vui lòng không spam ticket dưới mọi hình thức.'
         ))
@@ -150,10 +175,10 @@ class CloseButton(discord.ui.Button):
     async def callback(self, interaction):
         channel = interaction.channel
         data = metadata(channel)
-        if not data or data[3] != interaction.client.user.id or channel.category_id != CATEGORY_ID:
+        if not is_ticket(channel, data, interaction.client):
             return await tell(interaction, 'Đây không phải ticket của bot này.')
-        if not can_close(interaction.user, data[0]):
-            return await tell(interaction, 'Chỉ HELPER / VTEAM hoặc Administrator được đóng ticket.')
+        if not can_close(interaction.user, data[0], data[1]):
+            return await tell(interaction, f'Chỉ {staff_name(data[1])} hoặc Administrator được đóng ticket.')
         if data[2] == 'closed':
             return await tell(interaction, 'Ticket đã đóng rồi.')
         await interaction.response.send_message('Xuất nội dung và file đính kèm sang kênh backup rồi đóng ticket?', view=ConfirmClose(channel.id), ephemeral=True)
@@ -165,24 +190,26 @@ class BusyButton(discord.ui.Button):
                          custom_id='venus:staff:busy')
 
     async def callback(self, interaction):
-        if not is_staff(interaction.user):
-            return await tell(interaction, 'Chỉ HELPER / VTEAM hoặc Administrator được dùng nút này.')
+        if not is_any_staff(interaction.user):
+            return await tell(interaction, 'Chỉ đội hỗ trợ hoặc Administrator được dùng nút này.')
         await interaction.response.defer(ephemeral=True)
         async with lock_for(interaction.guild_id):
             channel = await interaction.guild.fetch_channel(interaction.channel_id)
             data = metadata(channel)
-            if not data or data[3] != interaction.client.user.id or channel.category_id != CATEGORY_ID or data[2] != 'open':
+            if not is_ticket(channel, data, interaction.client) or data[2] != 'open':
                 return await tell(interaction, 'Nút này chỉ dùng trong ticket đang mở của bot.')
+            if not is_staff(interaction.user, data[1]):
+                return await tell(interaction, f'Chỉ {staff_name(data[1])} hoặc Administrator được dùng nút này.')
             await channel.send('⏳ **Hiện tại BQT đang bận, cư dân vui lòng chờ sau ít phút.**',
                                allowed_mentions=discord.AllowedMentions.none())
             await tell(interaction, '✅ Đã gửi thông báo BQT đang bận vào ticket.')
 
 
 class StaffView(SafeView):
-    def __init__(self):
+    def __init__(self, kind='ht'):
         super().__init__(timeout=300)
         box = discord.ui.Container(accent_colour=COLOR)
-        box.add_item(discord.ui.TextDisplay('## ĐIỀU KHIỂN TICKET\nBảng riêng dành cho HELPER / VTEAM / Administrator.'))
+        box.add_item(discord.ui.TextDisplay(f'## ĐIỀU KHIỂN TICKET\nBảng riêng dành cho {staff_name(kind)} / Administrator.'))
         box.add_item(discord.ui.ActionRow(BusyButton(), CloseButton()))
         self.add_item(box)
 
@@ -214,7 +241,7 @@ class ConfirmClose(discord.ui.View):
         async with lock_for(interaction.guild_id):
             channel = await interaction.guild.fetch_channel(self.channel_id)
             data = metadata(channel)
-            if not data or data[3] != interaction.client.user.id or channel.category_id != CATEGORY_ID or not can_close(interaction.user, data[0]):
+            if not is_ticket(channel, data, interaction.client) or not can_close(interaction.user, data[0], data[1]):
                 return await tell(interaction, 'Bạn không có quyền đóng ticket này.')
             if data[2] == 'closed':
                 return await tell(interaction, 'Ticket đã đóng rồi.')
@@ -260,9 +287,9 @@ class ConfirmClose(discord.ui.View):
         self.stop()
 
 
-async def get_locations(client):
+async def get_locations(client, kind='ht'):
     panel = await client.fetch_channel(PANEL_ID)
-    category = await client.fetch_channel(CATEGORY_ID)
+    category = await client.fetch_channel(category_for(kind))
     if not isinstance(panel, discord.TextChannel) or not isinstance(category, discord.CategoryChannel) or panel.guild.id != category.guild.id:
         raise RuntimeError('Channel ticket và category phải đúng loại và cùng server.')
     return panel, category
@@ -273,7 +300,7 @@ async def create_ticket(interaction, kind):
         return await tell(interaction, 'Vui lòng dùng bảng ticket trong kênh hỗ trợ.')
     await interaction.response.defer(ephemeral=True, thinking=True)
     async with lock_for(interaction.guild_id):
-        panel, category = await get_locations(interaction.client)
+        panel, category = await get_locations(interaction.client, kind)
         if category.guild.id != interaction.guild_id:
             return await tell(interaction, 'Cấu hình server không hợp lệ.')
         channels = await interaction.guild.fetch_channels()
@@ -281,9 +308,9 @@ async def create_ticket(interaction, kind):
             data = metadata(channel)
             if data and data[0] == interaction.user.id and data[2] == 'open' and data[3] == interaction.client.user.id:
                 return await tell(interaction, f'Bạn đã có ticket đang mở: {channel.mention}')
-        if sum(c.category_id == CATEGORY_ID for c in channels) >= 50:
+        if sum(c.category_id == category_for(kind) for c in channels) >= 50:
             return await tell(interaction, 'Category ticket đã đầy. Vui lòng báo quản trị viên dọn các ticket đã đóng.')
-        roles = [interaction.guild.get_role(role_id) for role_id in STAFF_IDS]
+        roles = [interaction.guild.get_role(role_id) for role_id in staff_for(kind)]
         if any(role is None or role.is_default() for role in roles):
             return await tell(interaction, 'Cấu hình role hỗ trợ chưa đúng. Vui lòng liên hệ quản trị viên.')
         access = dict(view_channel=True, send_messages=True, read_message_history=True, attach_files=True, embed_links=True)
@@ -361,12 +388,14 @@ async def ticket_setup(interaction: discord.Interaction):
 @bot.tree.command(name='ticket_staff', description='Mở bảng nút riêng dành cho đội hỗ trợ')
 @app_commands.guild_only()
 async def ticket_staff(interaction: discord.Interaction):
-    if not is_staff(interaction.user):
-        return await tell(interaction, 'Chỉ HELPER / VTEAM hoặc Administrator được mở bảng này.')
+    if not is_any_staff(interaction.user):
+        return await tell(interaction, 'Chỉ đội hỗ trợ hoặc Administrator được mở bảng này.')
     data = metadata(interaction.channel)
-    if not data or data[3] != interaction.client.user.id or data[2] != 'open' or interaction.channel.category_id != CATEGORY_ID:
+    if not is_ticket(interaction.channel, data, interaction.client) or data[2] != 'open':
         return await tell(interaction, 'Hãy dùng /ticket_staff trong ticket đang mở của bot.')
-    await interaction.response.send_message(view=StaffView(), ephemeral=True)
+    if not is_staff(interaction.user, data[1]):
+        return await tell(interaction, f'Chỉ {staff_name(data[1])} hoặc Administrator được mở bảng này.')
+    await interaction.response.send_message(view=StaffView(data[1]), ephemeral=True)
 
 
 @bot.tree.command(name='ticket_controls', description='Khôi phục nút đóng trong ticket hiện tại')
@@ -376,7 +405,7 @@ async def ticket_controls(interaction: discord.Interaction):
     if not interaction.user.guild_permissions.manage_guild:
         return await tell(interaction, 'Bạn cần quyền Manage Server.')
     data = metadata(interaction.channel)
-    if not data or data[3] != bot.user.id or data[2] != 'open' or interaction.channel.category_id != CATEGORY_ID:
+    if not is_ticket(interaction.channel, data, bot) or data[2] != 'open':
         return await tell(interaction, 'Hãy dùng trong một ticket đang mở của bot này.')
     await interaction.response.defer(ephemeral=True)
     await interaction.channel.send(view=TicketView(data[0], data[1]))
@@ -395,4 +424,6 @@ if __name__ == '__main__':
         raise SystemExit('Thiếu DISCORD_TOKEN. Điền token BOT TICKET RIÊNG vào .env hoặc Variables.')
     if not STAFF_IDS:
         log.warning('SUPPORT_ROLE_IDS trống: chỉ người tạo ticket và Administrator xem được ticket.')
+    if not PVP_STAFF_IDS:
+        log.warning('PVP_ROLE_IDS trống: chỉ người tạo ticket và Administrator xem được ticket Tố cáo PVP.')
     bot.run(TOKEN, log_handler=None)

@@ -25,7 +25,7 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
             everyone = MagicMock(spec=discord.Role)
             me = MagicMock(spec=discord.Member)
             guild = SimpleNamespace(id=123, default_role=everyone, me=me)
-            channel = SimpleNamespace(id=88, mention='<#88>', category_id=app.CATEGORY_ID,
+            channel = SimpleNamespace(id=88, mention='<#88>', category_id=app.category_for(kind),
                 topic=f'venus-ticket-v1|{user.id}|{kind}|open|99', send=AsyncMock(), delete=AsyncMock())
             channels = []
             guild.fetch_channels = AsyncMock(side_effect=lambda: list(channels))
@@ -39,7 +39,7 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
                     client=SimpleNamespace(user=SimpleNamespace(id=99)),
                     response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True), followup=SimpleNamespace(send=AsyncMock()))
             a, b = interaction(), interaction()
-            with patch.object(app, 'STAFF_IDS', set()), patch.object(app, 'get_locations', AsyncMock(return_value=(None, SimpleNamespace(guild=guild)))):
+            with patch.object(app, 'STAFF_IDS', set()), patch.object(app, 'PVP_STAFF_IDS', set()), patch.object(app, 'get_locations', AsyncMock(return_value=(None, SimpleNamespace(guild=guild)))) as loc:
                 await asyncio.gather(app.create_ticket(a, kind), app.create_ticket(b, kind))
             guild.create_text_channel.assert_awaited_once()
             args = guild.create_text_channel.call_args.kwargs
@@ -47,6 +47,7 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(args['overwrites'][everyone].view_channel)
             self.assertTrue(args['overwrites'][user].view_channel)
             self.assertIn('đã có ticket', b.followup.send.call_args.args[0])
+            self.assertEqual(loc.call_args.args[1], kind)
 
     async def test_failed_intro_rolls_back(self):
         app.locks.clear()
@@ -153,7 +154,7 @@ class StaffControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_panel_and_icons(self):
         panel=str(app.Panel().to_components())
-        for ident in ('1553623507810918410','1553624799266472006','1553623981909614723','1553623193082794058'):
+        for ident in ('1553623507810918410','1553624799266472006','1553623981909614723','1553623193082794058','1553624445418213447'):
             self.assertIn(ident,panel)
         self.assertIn('Vui lòng không spam ticket dưới mọi hình thức.',panel)
         member=MagicMock(spec=discord.Member)
@@ -180,6 +181,67 @@ class StaffControlTests(unittest.IsolatedAsyncioTestCase):
         member.guild_permissions.administrator=True
         await app.BusyButton().callback(i)
         self.assertIn('Hiện tại BQT đang bận, cư dân vui lòng chờ sau ít phút.',channel.send.call_args.args[0])
+
+class PvpTests(unittest.IsolatedAsyncioTestCase):
+    def member(self, role_id):
+        m = MagicMock(spec=discord.Member)
+        m.id = 456
+        m.guild_permissions.administrator = False
+        m.roles = [SimpleNamespace(id=role_id)] if role_id else []
+        return m
+
+    async def test_pvp_config(self):
+        self.assertEqual(app.KINDS['pvp'][1], '<a:Manao23:1553624445418213447>')
+        self.assertEqual(app.category_for('pvp'), 1571186443135619202)
+        self.assertEqual(app.staff_for('pvp'), {1568862290319777802})
+        self.assertEqual(app.category_for('ht'), app.CATEGORY_ID)
+        self.assertIn('venus:open:pvp', str(app.Panel().to_components()))
+
+    async def test_pvp_role_scope(self):
+        pvp, helper = self.member(1568862290319777802), self.member(1535493904000876614)
+        self.assertTrue(app.can_close(pvp, 123, 'pvp'))
+        self.assertFalse(app.can_close(pvp, 123, 'ht'))
+        self.assertFalse(app.can_close(helper, 123, 'pvp'))
+        self.assertTrue(app.can_close(helper, 123, 'dn'))
+
+    async def test_pvp_ticket_must_be_in_pvp_category(self):
+        client = SimpleNamespace(user=SimpleNamespace(id=99))
+        data = (123, 'pvp', 'open', 99)
+        self.assertTrue(app.is_ticket(SimpleNamespace(category_id=app.PVP_CATEGORY_ID), data, client))
+        self.assertFalse(app.is_ticket(SimpleNamespace(category_id=app.CATEGORY_ID), data, client))
+
+    async def test_pvp_creation_uses_pvp_role(self):
+        app.locks.clear()
+        user = MagicMock(spec=discord.Member); user.id = 123
+        everyone = MagicMock(spec=discord.Role)
+        pvp_role = MagicMock(spec=discord.Role); pvp_role.is_default.return_value = False
+        guild = SimpleNamespace(id=1, default_role=everyone, me=MagicMock(spec=discord.Member),
+            fetch_channels=AsyncMock(return_value=[]), get_role=lambda rid: pvp_role if rid == 1568862290319777802 else None)
+        channel = SimpleNamespace(mention='<#1>', send=AsyncMock())
+        guild.create_text_channel = AsyncMock(return_value=channel)
+        i = SimpleNamespace(guild=guild, guild_id=1, channel_id=app.PANEL_ID, user=user,
+            client=SimpleNamespace(user=SimpleNamespace(id=99)),
+            response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True), followup=SimpleNamespace(send=AsyncMock()))
+        category = SimpleNamespace(guild=guild)
+        with patch.object(app, 'get_locations', AsyncMock(return_value=(None, category))):
+            await app.create_ticket(i, 'pvp')
+        args = guild.create_text_channel.call_args.kwargs
+        self.assertEqual(args['name'], 'vns-pvp-123')
+        self.assertIs(args['category'], category)
+        self.assertTrue(args['overwrites'][pvp_role].view_channel)
+        self.assertIn('Tố cáo PVP', i.followup.send.call_args.args[0])
+
+    async def test_busy_denies_wrong_team(self):
+        app.locks.clear()
+        channel = SimpleNamespace(category_id=app.PVP_CATEGORY_ID, topic='venus-ticket-v1|123|pvp|open|99', send=AsyncMock())
+        i = SimpleNamespace(user=self.member(1535493904000876614), guild_id=5, channel_id=6,
+            guild=SimpleNamespace(fetch_channel=AsyncMock(return_value=channel)), client=SimpleNamespace(user=SimpleNamespace(id=99)),
+            response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True), followup=SimpleNamespace(send=AsyncMock()))
+        await app.BusyButton().callback(i)
+        channel.send.assert_not_awaited()
+        i.user = self.member(1568862290319777802)
+        await app.BusyButton().callback(i)
+        channel.send.assert_awaited_once()
 
 if __name__ == '__main__':
     unittest.main()

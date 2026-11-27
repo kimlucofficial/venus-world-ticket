@@ -7,6 +7,7 @@
 - HELPER: 1535493904000876614
 - VTEAM: 1531744066218229830
 - Kênh backup: 1553619054147797062
+- Tố cáo PVP: category 1571186443135619202, role xử lý 1568862290319777802
 - Token đã nằm trong .env. Không chia sẻ ZIP này.
 
 ## Chạy
@@ -105,3 +106,20 @@ quyền sử dụng vẫn được kiểm tra ở server mỗi lần gọi/bấm
 
 Tiêu đề trong ticket: KÊNH HỖ TRỢ / KÊNH BÁO LỖI / KÊNH DONATE.
 Áp dụng cho tin nhắn ticket tạo mới; tin nhắn đã gửi trước khi cập nhật không tự đổi.
+
+## Mục Tố cáo PVP
+
+Nút thứ 4 trên bảng ticket, icon <a:Manao23:1553624445418213447>.
+Tạo kênh vns-pvp-ID trong category PVP 1571186443135619202 (không vào category chung).
+Chỉ chủ ticket, role xử lý PVP 1568862290319777802, bot và Administrator xem được.
+HELPER / VTEAM không thấy và không đóng được ticket PVP; role PVP cũng không đóng
+được ticket Hỗ trợ / Báo lỗi / Donate. /ticket_staff, nút BQT đang bận, nút đóng
+đều kiểm tra đúng đội theo loại ticket. Mỗi người vẫn chỉ có 1 ticket mở (mọi loại).
+
+Variables Railway (không bắt buộc, đã có giá trị mặc định):
+PVP_CATEGORY_ID=1571186443135619202
+PVP_ROLE_IDS=1568862290319777802   (nhiều role: cách nhau bằng dấu phẩy)
+
+Bot cần View Channels, Send Messages, Read Message History, Attach Files,
+Manage Channels, Manage Roles trong category PVP. Category PVP cũng giới hạn 50 kênh.
+Sau khi Redeploy, dùng /ticket_setup để cập nhật bảng cũ thêm nút mới.
